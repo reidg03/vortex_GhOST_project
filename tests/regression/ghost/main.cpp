@@ -1,9 +1,11 @@
 #include <vortex2.h>
+#include "VX_types.h"
 #include "common.h"
 
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #define CHECK(expr) do { \
@@ -15,7 +17,8 @@
     } \
 } while (0)
 
-int main() {
+int main(int argc, char** argv) {
+  const bool alu_reorder = argc > 1 && std::strcmp(argv[1], "--alu-reorder") == 0;
   vx_device_h device = nullptr;
   vx_queue_h queue = nullptr;
   vx_buffer_h src_buffer = nullptr;
@@ -33,16 +36,21 @@ int main() {
   uint64_t num_threads = 0;
   CHECK(vx_device_query(device, VX_CAPS_NUM_THREADS, &num_threads));
   const uint64_t buffer_size = num_threads * sizeof(uint32_t);
-  std::vector<uint32_t> inputs(num_threads, 50);
+  std::vector<uint32_t> inputs;
   std::vector<uint32_t> results(num_threads, 0);
 
-  CHECK(vx_buffer_create(device, buffer_size, VX_MEM_READ, &src_buffer));
   CHECK(vx_buffer_create(device, buffer_size, VX_MEM_WRITE, &dst_buffer));
   kernel_arg_t kernel_arg{};
-  CHECK(vx_buffer_address(src_buffer, &kernel_arg.src_addr));
   CHECK(vx_buffer_address(dst_buffer, &kernel_arg.dst_addr));
-  CHECK(vx_enqueue_write(queue, src_buffer, 0, inputs.data(), buffer_size,
-                         0, nullptr, nullptr));
+  kernel_arg.mode = alu_reorder ? GHOST_MODE_ALU_REORDER : GHOST_MODE_DEPENDENCE;
+
+  if (!alu_reorder) {
+    inputs.assign(num_threads, 50);
+    CHECK(vx_buffer_create(device, buffer_size, VX_MEM_READ, &src_buffer));
+    CHECK(vx_buffer_address(src_buffer, &kernel_arg.src_addr));
+    CHECK(vx_enqueue_write(queue, src_buffer, 0, inputs.data(), buffer_size,
+                           0, nullptr, nullptr));
+  }
 
   CHECK(vx_module_load_file(device, "kernel.vxbin", &module));
   CHECK(vx_module_get_kernel(module, "main", &kernel));
@@ -55,16 +63,38 @@ int main() {
   launch_info.ndim = 1;
   launch_info.grid_dim[0] = 1;
   launch_info.block_dim[0] = static_cast<uint32_t>(num_threads);
+  uint64_t cycles_before = 0;
+  uint64_t instrs_before = 0;
+  if (alu_reorder) {
+    CHECK(vx_device_mpm_query(device, 0, VX_CSR_MCYCLE, 0, &cycles_before));
+    CHECK(vx_device_mpm_query(device, 0, VX_CSR_MINSTRET, 0, &instrs_before));
+  }
   CHECK(vx_enqueue_launch(queue, &launch_info, 0, nullptr, &launch_event));
 
   CHECK(vx_enqueue_read(queue, results.data(), dst_buffer, 0, buffer_size,
                         1, &launch_event, &read_event));
   CHECK(vx_event_wait_value(read_event, 1, VX_TIMEOUT_INFINITE));
+  if (alu_reorder) {
+    uint64_t cycles_after = 0;
+    uint64_t instrs_after = 0;
+    CHECK(vx_device_mpm_query(device, 0, VX_CSR_MCYCLE, 0, &cycles_after));
+    CHECK(vx_device_mpm_query(device, 0, VX_CSR_MINSTRET, 0, &instrs_after));
+    const uint64_t cycles = cycles_after - cycles_before;
+    const uint64_t instrs = instrs_after - instrs_before;
+    const double ipc = static_cast<double>(instrs) / cycles;
+    std::printf("PERF: instrs=%llu cycles=%llu IPC=%.3f\n",
+                static_cast<unsigned long long>(instrs),
+                static_cast<unsigned long long>(cycles), ipc);
+  }
 
   int errors = 0;
+  const uint32_t expected = alu_reorder
+      ? (((GHOST_REORDER_GROUPS + 1) << 16) | GHOST_REORDER_GROUPS)
+      : 62;
   for (uint32_t tid = 0; tid < num_threads; ++tid) {
-    if (results[tid] != 62) {
-      std::fprintf(stderr, "thread %u: expected 62, got %u\n", tid, results[tid]);
+    if (results[tid] != expected) {
+      std::fprintf(stderr, "thread %u: expected %u, got %u\n",
+                   tid, expected, results[tid]);
       ++errors;
     }
   }
@@ -74,7 +104,9 @@ int main() {
   vx_kernel_release(kernel);
   vx_module_release(module);
   vx_buffer_release(dst_buffer);
-  vx_buffer_release(src_buffer);
+  if (src_buffer) {
+    vx_buffer_release(src_buffer);
+  }
   vx_queue_release(queue);
   vx_device_release(device);
 
