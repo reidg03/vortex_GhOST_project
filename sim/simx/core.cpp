@@ -353,6 +353,9 @@ public:
     this->issue();
     this->update_queue_full();
     this->decode();
+  #ifdef SIMX_GHOST_ENABLE
+    this->ghost_admit_one();
+  #endif
     this->fetch();
     this->schedule();
 
@@ -530,10 +533,8 @@ public:
     trace->wb = (dst.type != RegType::None)
              && !(dst.type == RegType::Integer && dst.idx == 0);
     trace->fetch_stall = instr->is_wstall();
-    // A warp blocked on a stalling instruction is released when that
-    // instruction commits. Default to releasing every stalling instruction;
-    // warp-control (SFU) refines this for ops whose warp is instead released by
-    // the barrier/spawn machinery (see SfuUnit::on_tick).
+    // Warp-control instructions may be released by barrier/spawn machinery
+    // instead of their functional-unit completion (see SfuUnit::on_tick).
     trace->resume_warp = trace->fetch_stall;
 
     // Advance the warp's PC by the instruction's true size (2 bytes for RVC,
@@ -544,8 +545,8 @@ public:
       scheduler_->advance_pc(trace, is_rvc ? 2 : 4);
     }
 
-    // Resume warp for non-stalling instructions (ALU, FPU);
-    // stalling instructions (LSU, SFU, TCU, branches) stay suspended until commit
+    // Non-stalling instructions resume at decode; stalling instructions resume
+    // when their control or special-operation response is ready.
     if (!trace->fetch_stall) {
       scheduler_->resume(trace->wid);
     }
@@ -601,7 +602,7 @@ public:
         std::array<bool, kGhostIsbBanks> scoreboard_ready{};
         for (uint32_t bank = 0; bank < isb.entries.size(); ++bank) {
           const auto& entry = isb.entries.at(bank);
-          if (!entry.valid || entry.issued)
+          if (!entry.valid)
             continue;
           std::array<bool, NUM_SRC_REGS> source_dependencies{};
           auto uses = scoreboard_->get_uses(entry.trace);
@@ -831,9 +832,6 @@ public:
         ++perf_stats_.scrb_stalls;
       }
     }
-  #ifdef SIMX_GHOST_ENABLE
-    ghost_admit_one();
-  #endif
   }
 
   #ifdef SIMX_GHOST_ENABLE

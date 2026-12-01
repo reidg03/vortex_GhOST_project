@@ -95,7 +95,8 @@ inline GhostInstructionClass ghost_classify(const Instr& instr) {
           || std::holds_alternative<ShflType>(op_type)) {
     result.is_ordered = false;
   } else if (std::holds_alternative<FpuType>(op_type)) {
-    result.is_ordered = (instr.fcsr_reads() != 0 || instr.fcsr_writes() != 0);
+    // Scoreboard FCSR masks serialize conflicts without draining unrelated work.
+    result.is_ordered = false;
   } else if (std::holds_alternative<CsrType>(op_type)) {
     result.is_ordered = !ghost_is_read_only_cycle_read(instr);
   } else {
@@ -113,7 +114,6 @@ inline GhostInstructionClass ghost_classify(const instr_trace_t& trace) {
 
 struct GhostInstructionEntry {
   bool valid = false;
-  bool issued = false;
   uint32_t warp_id = 0;
   uint64_t uuid = 0;
   Word pc = 0;
@@ -329,7 +329,6 @@ public:
     struct CompletionState {
       uint32_t committed_packets = 0;
       uint32_t expected_packets = 0;
-      uint64_t uuid = 0;
       bool ordered_fallback = false;
     };
 
@@ -426,7 +425,7 @@ public:
     auto& warp = warps_.at(wid);
     std::vector<instr_trace_t*> traces;
     for (auto& entry : warp.entries) {
-      if (entry.valid && !entry.issued) {
+      if (entry.valid) {
         if (entry.trace)
           traces.push_back(entry.trace);
         entry = GhostInstructionEntry{};
@@ -456,7 +455,7 @@ public:
     const auto& warp = warps_.at(wid);
     const GhostInstructionEntry* oldest = nullptr;
     for (const auto& entry : warp.entries) {
-      if (entry.valid && !entry.issued && (!oldest || entry.age < oldest->age))
+      if (entry.valid && (!oldest || entry.age < oldest->age))
         oldest = &entry;
     }
     if (!oldest)
@@ -473,7 +472,7 @@ public:
   bool has_unissued(uint32_t wid) const {
     const auto& entries = warps_.at(wid).entries;
     return std::any_of(entries.begin(), entries.end(),
-                       [](const auto& entry) { return entry.valid && !entry.issued; });
+                       [](const auto& entry) { return entry.valid; });
   }
 
   bool set_source_dependencies(uint32_t wid,
@@ -497,8 +496,8 @@ public:
     if (!update.valid)
       return;
     auto& warp = warps_.at(update.warp_id);
-    auto& issued = warp.entries.at(update.bank_id);
-    if (!issued.valid)
+    auto& entry = warp.entries.at(update.bank_id);
+    if (!entry.valid)
       return;
     if (!update.instruction_complete) {
       warp.pinned_bank = update.bank_id;
@@ -506,15 +505,12 @@ public:
       return;
     }
 
-    auto issued_entry = issued;
+    auto issued_entry = entry;
     for (uint32_t bank = 0; bank < warp.entries.size(); ++bank) {
       if (bank == update.bank_id)
         continue;
       auto& entry = warp.entries.at(bank);
       if (!entry.valid || !entry.dependencies.test(update.bank_id))
-        continue;
-      if (ghost_has_memory_dependency(entry.instruction_class,
-                                      issued_entry.instruction_class))
         continue;
       entry.dependencies.reset(update.bank_id);
       if (issued_entry.writeback) {
@@ -525,16 +521,6 @@ public:
       }
     }
 
-    if (issued_entry.instruction_class.is_load
-     || issued_entry.instruction_class.is_store
-     || issued_entry.instruction_class.is_atomic) {
-      issued.issued = true;
-      issued.trace = nullptr;
-      if (warp.pinned_bank == update.bank_id)
-        warp.pinned_bank.reset();
-      scheduler_dirty_.at(update.warp_id) = true;
-      return;
-    }
     release_entry(update.warp_id, update.bank_id);
   }
 
@@ -563,7 +549,7 @@ public:
     auto issue_id = ++warp.next_issue_id;
     trace->ghost_issue_id = issue_id;
     auto result = warp.completions.emplace(
-      issue_id, WarpState::CompletionState{0, 0, trace->uuid, ordered_fallback});
+      issue_id, WarpState::CompletionState{0, 0, ordered_fallback});
     if (!result.second)
       std::abort();
     ++warp.inflight_instructions;
@@ -598,14 +584,6 @@ public:
       --warp.ordered_inflight;
     }
     warp.completions.erase(completion);
-
-    for (uint32_t bank = 0; bank < warp.entries.size(); ++bank) {
-      const auto& entry = warp.entries.at(bank);
-      if (entry.valid && entry.issued && entry.uuid == state.uuid) {
-        release_entry(wid, bank);
-        break;
-      }
-    }
 
     if (warp.ordered_pending
      && warp.ordered_sequence_complete
@@ -738,8 +716,7 @@ public:
     std::vector<uint32_t> ready_banks;
     for (uint32_t bank = 0; bank < input.isb.entries.size(); ++bank) {
       const auto& entry = input.isb.entries.at(bank);
-      if (entry.valid && !entry.issued
-       && entry.dependencies.none() && input.scoreboard_ready.at(bank))
+      if (entry.valid && entry.dependencies.none() && input.scoreboard_ready.at(bank))
         ready_banks.push_back(bank);
     }
     std::sort(ready_banks.begin(), ready_banks.end(), [&](uint32_t lhs, uint32_t rhs) {

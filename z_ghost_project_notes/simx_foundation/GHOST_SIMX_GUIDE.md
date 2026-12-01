@@ -6,8 +6,11 @@ boundaries, and how to build, test, and inspect issue order.
 
 ## Status at a glance
 
-**Current state: opt-in stateful SIMX scheduler; focused correctness tests
-pass, with the full SIMX regression suite being checked.**
+**Current state: opt-in stateful SIMX scheduler; focused correctness tests and
+the full SIMX regression suite pass.**
+
+FCSR hazards use the existing scoreboard rather than ordering each FPU
+operation against the whole warp.
 Build with `SIMX_GHOST_ENABLE` to use the dependence checker (DC), per-warp
 issue buffer (IsB), and age-ordered GhOST Scheduler/ITab before existing issue
 arbitration. The path tracks register dependencies, scoreboard hazards,
@@ -20,6 +23,24 @@ instruction. The default SIMX path remains available without the define.
 
 Scope is **SIMX only**. No RTL, runtime API, or other-driver GhOST changes are
 part of this foundation.
+
+### Measured performance
+
+Matched SIMX runs used one core, two warps, `SIMX_GHOST_ISB_SIZE=16`, and
+`SIMX_GHOST_ITAB_SIZE=4`. The post-FCSR-fix GhOST build also admits after
+decode.
+
+| App | Baseline cycles | GhOST before FCSR fix | GhOST after FCSR fix |
+|---|---:|---:|---:|
+| `vecadd` | 2,965 | 3,173 | 3,173 |
+| `dotproduct` | 21,556 | 22,463 | 22,462 |
+| `sgemm -n64` | 1,579,083 | 1,909,444 | 1,590,470 |
+
+Relaxing FPU-wide ordering cuts `sgemm` by 318,974 cycles (16.7% versus the
+previous GhOST result), leaving it 0.7% above baseline. `dotproduct` changes
+by one cycle and `vecadd` does not change. Moving admission after decode had
+no measurable cycle effect on these workloads; the one-entry-per-tick rate
+matches this SIMX model's one-instruction-per-tick decode rate.
 
 ## Files changed or added
 
@@ -76,12 +97,14 @@ this order:
 4. `update_queue_full()` updates functional-unit backpressure state.
 5. `decode()` decodes returned instruction words and appends traces to their
    warp's I-buffer.
-6. `fetch()` handles I-cache responses and requests.
-7. `schedule()` chooses a warp for a future instruction fetch.
+6. With GhOST enabled, `ghost_admit_one()` admits at most one I-buffer head.
+7. `fetch()` handles I-cache responses and requests.
+8. `schedule()` chooses a warp for a future instruction fetch.
 
 This ordering is important: an instruction that enters the I-buffer during
 `decode()` is not immediately considered by the already-completed `issue()`
-call in that same core tick.
+call in that same core tick. GhOST admission follows decode, so it can accept
+that entry for issue on the next tick.
 
 ### Instruction flow and module inputs/outputs
 
@@ -105,11 +128,11 @@ The fetch scheduler's input is a mask of warps that can fetch (for example,
 their I-buffer inflight slots are not saturated). It produces the next warp
 trace to fetch. It does **not** choose the decoded instruction that issues.
 
-The actual issue logic is in `Core::Impl::issue()`. With GhOST enabled, the
-DC admits at most one decoded I-buffer head per issue tick, round-robin across
-warps. The I-buffer retains the trace until admission succeeds; the IsB stores
-a borrowed trace reference and copied scheduling metadata. The scheduler
-presents its oldest ready IsB entries;
+The actual issue logic is in `Core::Impl::issue()`. With GhOST enabled,
+`ghost_admit_one()` admits at most one decoded I-buffer head per core tick,
+round-robin across warps, immediately after decode. The I-buffer retains the
+trace until admission succeeds; the IsB stores a borrowed trace reference and
+copied scheduling metadata. The scheduler presents its oldest ready IsB entries;
 the core checks them oldest-first and offers the first structurally eligible
 one from that warp to arbitration. When GhOST is disabled, the legacy
 I-buffer-head path is used.
@@ -157,25 +180,27 @@ not include this path.
 | Stage | Inputs | Outputs and behavior |
 |---|---|---|
 | `GhostDependenceChecker` (DC) | One decoded I-buffer entry, same-warp IsB snapshot, and current scoreboard source-use bits. | Returns the entry annotated with IsB-bank dependency bits and in-flight source bits. Detects RAW/WAR/WAW; orders branches after older entries; allows load/load pairs but blocks other memory pairs. Invalid/full inputs are not accepted. |
-| `GhostIssueBuffer` (IsB) | A checked entry; accepted-issue, writeback, completion, branch-resolution, and flush updates. | Stores accepted entries, assigns per-warp bank/age, reports full/free locations and snapshots. Register dependencies are converted to scoreboard hazards at issue. Issued memory entries remain resident until completion so younger memory operations cannot pass an outstanding conflicting access. Once issued, a retained memory entry drops its borrowed trace pointer and uses copied metadata until completion. Flush frees unissued traces but preserves already-issued memory entries. |
+| `GhostIssueBuffer` (IsB) | A checked entry; accepted-issue, writeback, completion, branch-resolution, and flush updates. | Stores accepted entries, assigns per-warp bank/age, reports full/free locations and snapshots. Register dependencies are converted to scoreboard hazards at issue. Accepted issue clears dependent IsB bits and releases the entry; independent completion tracking remains for synchronization and lifecycle handling. |
 | `GhostScheduler` / ITab | IsB snapshot, per-entry scoreboard readiness, and optional pinned sequencer bank. | Places up to `SIMX_GHOST_ITAB_SIZE` oldest-ready entries in the ITab. `Core::Impl::issue()` checks candidates oldest-first against the existing scoreboard, lock, and FU-queue checks, then offers the first eligible entry per warp to the existing arbiter. |
 
-`Core::Impl::issue()` calls `ghost_admit_one()` after that tick's issue
-arbitration. Admission pops the I-buffer and decrements its fetch-inflight
-count only after IsB acceptance. Accepted issue updates the selected IsB bank;
-writeback releases source dependencies; completion removes retained memory
-entries. Branch and ordered-operation state is cleared by the existing SIMX
-control/commit events. Candidate presentation alone never consumes an entry.
+`Core::Impl::tick()` calls `ghost_admit_one()` after decode. Admission pops the
+I-buffer and decrements its fetch-inflight count only after IsB acceptance.
+Accepted issue updates the selected IsB bank and releases it; writeback
+releases source dependencies. Branch and ordered-operation state is cleared by
+the existing SIMX control/commit events. Candidate presentation alone never
+consumes an entry.
 
 The existing Scoreboard, issue locks, FU credits, operand capture, functional
 units, commit, and retirement remain authoritative. Supported speculative
-classes are integer ALU/MDV/Vote/Shfl, FPU instructions without FCSR effects,
-read-only `MCYCLE`, loads, stores, and branches. Loads can pass older loads;
-other memory pairs are conservative. Branches wait for older IsB entries and
-stop younger admission until branch resolution. Atomics, fences, warp-control
-operations, macro-ops, FCSR-affecting FPU operations, other CSRs, and unknown
-classes use the ordered I-buffer fallback. Barriers/FENCE may reach their
-existing drain logic while already-issued memory entries remain in flight.
+classes are integer ALU/MDV/Vote/Shfl, FPU instructions, read-only `MCYCLE`,
+loads, stores, and branches. FPU FCSR read/write conflicts are interlocked by
+the Scoreboard's per-warp FCSR masks, so unrelated instructions need not drain
+the warp. Loads can pass older loads; other memory pairs wait until the older
+operation is accepted for issue. Branches wait for older IsB entries and stop
+younger admission until branch resolution. Atomics, fences, warp-control
+operations, macro-ops, other CSRs, and unknown classes use the ordered I-buffer
+fallback. Barriers/FENCE may reach their existing drain logic while already
+issued memory operations remain in flight.
 
 The per-warp defaults are `SIMX_GHOST_ISB_SIZE=8` and
 `SIMX_GHOST_ITAB_SIZE=2`. Both are compile-time SIMX options; the ITab size
@@ -376,19 +401,19 @@ This is a stateful prototype, not a claim of full paper-equivalent hardware.
   while a younger ITab candidate issues.
 - `SIMX_GHOST_ENABLE` is opt-in and SIMX-only. RTL, runtime APIs, and other
   drivers are unchanged.
-- Issued memory entries remain in the IsB for ordering, but their trace pointer
-  is cleared at accepted issue. Subsequent scheduling uses copied dependency
-  metadata, avoiding a stale reference after the trace proceeds through commit.
-- Macro-ops, atomics, most CSRs, FCSR-affecting FPU operations, fences, warp
-  control, and unknown instruction classes use a conservative I-buffer path.
+- Accepted issue releases the IsB entry and clears its ordering bits; completion
+  state is tracked independently for synchronization and lifecycle handling.
+- Macro-ops, atomics, most CSRs, fences, warp control, and unknown instruction
+  classes use a conservative I-buffer path. FPU FCSR hazards use the existing
+  scoreboard rather than the ordered fallback.
   Read-only `MCYCLE` is the sole CSR exception, allowing the existing WSYNC
   timing test to sample while loads are in flight.
 - Branches wait for older IsB work and stop younger admission until Vortex
   resolves the branch. This does not add branch prediction or speculative
   execution.
-- Loads may pass loads. A conflicting memory pair waits for older memory
-  completion; synchronization instructions may reach their existing unit
-  while issued memory operations drain.
+- Loads may pass loads. A conflicting memory pair waits until the older
+  operation is accepted for issue; synchronization instructions may reach their
+  existing unit while issued memory operations drain.
 - Trace correctness, IsB flush with outstanding memory, macro-op sequencing,
   capacity edge cases beyond the verified 4-entry/1-candidate configuration,
   and multiple issue widths/warps still need dedicated focused tests.

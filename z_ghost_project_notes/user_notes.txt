@@ -3,16 +3,12 @@ personal notes, may not be accurate to current state of project, agent should no
 should be considered by agent: target is a partially working implementation with actual results, doesnt matter if not fully completed at the end as long as I can see before/after cycle counts for certain things
 
 NEXT:
-- verify full regression suite works
-- ask why the +1 cycle thing, and a prompt for a new chat to fix it?
-- reduce context window: new chat:
-    - ask/get rid of the +1 cycle thing, test like tests below
+- create a simple test with just instrs that could be reordered (no fpu, branches, mem) and make sure it actually reduces cycle count
 
 to do:
 - commands to run tests
 - summary of file changes
 - diagram for ghost implementation pipeline
-- test actual test cases, like sgemm
 - run some of the actual test sgemms etc, record before/after cycle count
 
 
