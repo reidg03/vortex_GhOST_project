@@ -716,8 +716,13 @@ public:
     std::vector<uint32_t> ready_banks;
     for (uint32_t bank = 0; bank < input.isb.entries.size(); ++bank) {
       const auto& entry = input.isb.entries.at(bank);
+#ifdef SIMX_GHOST_FORCE_INORDER
+      if (entry.valid && entry.age == 0 && entry.dependencies.none() && input.scoreboard_ready.at(bank))
+        ready_banks.push_back(bank);
+#else
       if (entry.valid && entry.dependencies.none() && input.scoreboard_ready.at(bank))
         ready_banks.push_back(bank);
+#endif
     }
     std::sort(ready_banks.begin(), ready_banks.end(), [&](uint32_t lhs, uint32_t rhs) {
       return input.isb.entries.at(lhs).age < input.isb.entries.at(rhs).age;

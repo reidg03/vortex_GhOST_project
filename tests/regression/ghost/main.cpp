@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
   CHECK(vx_enqueue_read(queue, results.data(), dst_buffer, 0, buffer_size,
                         1, &launch_event, &read_event));
   CHECK(vx_event_wait_value(read_event, 1, VX_TIMEOUT_INFINITE));
-  if (alu_reorder) {
+  
     uint64_t cycles_after = 0;
     uint64_t instrs_after = 0;
     CHECK(vx_device_mpm_query(device, 0, VX_CSR_MCYCLE, 0, &cycles_after));
@@ -85,7 +85,7 @@ int main(int argc, char** argv) {
     std::printf("PERF: instrs=%llu cycles=%llu IPC=%.3f\n",
                 static_cast<unsigned long long>(instrs),
                 static_cast<unsigned long long>(cycles), ipc);
-  }
+  
 
   int errors = 0;
   const uint32_t expected = alu_reorder

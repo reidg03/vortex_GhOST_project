@@ -36,3 +36,19 @@ for app in demo vecadd dotproduct; do
   CONFIGS="-DSIMX_GHOST_ENABLE" ./ci/blackbox.sh --driver=simx --app="$app" --perf=1 | grep -E "PERF:|PASSED|FAILED"
 done
 -------------------------------------------------------------------------
+cd /home/reid/cse254a/vortex-project/build
+../configure --xlen=32 --tooldir=/home/reid/tools \
+  --osversion=ubuntu/focal --prefix="$PWD/install"
+
+set -euo pipefail
+while IFS='|' read -r label cfg; do
+  echo "=== $label ==="
+  CONFIGS="$cfg" ./ci/blackbox.sh \
+    --driver=simx --cores=1 --warps=2 --app=ghost --perf=1 2>&1 |
+    grep -E 'PERF: instrs=.*cycles=|PASSED|FAILED'
+done <<'EOF'
+Baseline|
+GhOST IsB=16|-DSIMX_GHOST_ENABLE -DSIMX_GHOST_ISB_SIZE=16 -DSIMX_GHOST_ITAB_SIZE=4
+GhOST Forced In-Order|-DSIMX_GHOST_ENABLE -DSIMX_GHOST_FORCE_INORDER -DSIMX_GHOST_ISB_SIZE=16 -DSIMX_GHOST_ITAB_SIZE=4
+EOF
+--------------------------------------------------------------------------
