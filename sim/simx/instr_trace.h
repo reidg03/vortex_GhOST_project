@@ -26,6 +26,7 @@ namespace vortex {
 struct instr_trace_t {
 public:
   const uint64_t uuid;
+  uint64_t ghost_issue_id;
 
   uint32_t    cid;
   uint32_t    wid;
@@ -76,6 +77,7 @@ public:
 
   instr_trace_t(uint64_t uuid)
     : uuid(uuid)
+    , ghost_issue_id(0)
     , cid(0)
     , wid(0)
     , cta_id(0)
@@ -102,6 +104,7 @@ public:
 
   instr_trace_t(const instr_trace_t& rhs)
     : uuid(rhs.uuid)
+    , ghost_issue_id(rhs.ghost_issue_id)
     , cid(rhs.cid)
     , wid(rhs.wid)
     , cta_id(rhs.cta_id)

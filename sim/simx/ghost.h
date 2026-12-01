@@ -18,9 +18,11 @@
 #include <array>
 #include <bitset>
 #include <cassert>
+#include <cstdlib>
 #include <deque>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <vector>
 
 #ifndef SIMX_GHOST_ISB_SIZE
@@ -324,12 +326,23 @@ struct GhostIssueBufferOutput {
 class GhostIssueBuffer {
 public:
   struct WarpState {
+    struct CompletionState {
+      uint32_t committed_packets = 0;
+      uint32_t expected_packets = 0;
+      uint64_t uuid = 0;
+      bool ordered_fallback = false;
+    };
+
     std::vector<GhostInstructionEntry> entries;
     std::deque<uint32_t> free_locations;
+    std::unordered_map<uint64_t, CompletionState> completions;
+    uint64_t next_issue_id = 0;
     uint32_t next_age = 0;
+    uint32_t inflight_instructions = 0;
+    uint32_t ordered_inflight = 0;
     bool branch_pending = false;
     bool ordered_pending = false;
-    instr_trace_t* ordered_trace = nullptr;
+    bool ordered_sequence_complete = false;
     std::optional<uint32_t> pinned_bank;
   };
 
@@ -346,9 +359,13 @@ public:
         warp.free_locations.push_back(bank);
       }
       warp.next_age = 0;
+      warp.completions.clear();
+      warp.next_issue_id = 0;
+      warp.inflight_instructions = 0;
+      warp.ordered_inflight = 0;
       warp.branch_pending = false;
       warp.ordered_pending = false;
-      warp.ordered_trace = nullptr;
+      warp.ordered_sequence_complete = false;
       warp.pinned_bank.reset();
     }
     std::fill(scheduler_dirty_.begin(), scheduler_dirty_.end(), true);
@@ -360,6 +377,21 @@ public:
      || warp.free_locations.empty() || warp.branch_pending || warp.ordered_pending)
       return false;
     return true;
+  }
+
+  bool can_issue_ordered(uint32_t wid,
+                         const GhostInstructionClass& instruction_class,
+                         bool sequencer_continuation) const {
+    const auto& warp = warps_.at(wid);
+    if (!instruction_class.is_ordered)
+      return false;
+    if (warp.ordered_pending)
+      return sequencer_continuation;
+    if (has_unissued(wid))
+      return false;
+    if (instruction_class.is_barrier)
+      return true;
+    return empty(wid) && warp.inflight_instructions == 0;
   }
 
   // Input: a dependency-annotated entry. Output: acceptance and its IsB bank.
@@ -415,8 +447,6 @@ public:
       }
     }
     warp.branch_pending = false;
-    warp.ordered_pending = false;
-    warp.ordered_trace = nullptr;
     warp.pinned_bank.reset();
     scheduler_dirty_.at(wid) = true;
     return traces;
@@ -495,14 +525,11 @@ public:
       }
     }
 
-    if (issued_entry.instruction_class.is_macro) {
-      warp.ordered_pending = false;
-      warp.ordered_trace = nullptr;
-    }
     if (issued_entry.instruction_class.is_load
      || issued_entry.instruction_class.is_store
      || issued_entry.instruction_class.is_atomic) {
       issued.issued = true;
+      issued.trace = nullptr;
       if (warp.pinned_bank == update.bank_id)
         warp.pinned_bank.reset();
       scheduler_dirty_.at(update.warp_id) = true;
@@ -526,26 +553,66 @@ public:
     scheduler_dirty_.at(update.warp_id) = true;
   }
 
-  void complete(uint32_t wid, instr_trace_t* trace) {
+  void issue_accepted(uint32_t wid,
+                      instr_trace_t* trace,
+                      bool ordered_fallback,
+                      bool sequence_complete) {
     auto& warp = warps_.at(wid);
-    if (warp.ordered_trace == trace) {
-      warp.ordered_pending = false;
-      warp.ordered_trace = nullptr;
+    if (trace->ghost_issue_id != 0)
+      std::abort();
+    auto issue_id = ++warp.next_issue_id;
+    trace->ghost_issue_id = issue_id;
+    auto result = warp.completions.emplace(
+      issue_id, WarpState::CompletionState{0, 0, trace->uuid, ordered_fallback});
+    if (!result.second)
+      std::abort();
+    ++warp.inflight_instructions;
+    if (ordered_fallback) {
+      ++warp.ordered_inflight;
+      warp.ordered_pending = true;
+      warp.ordered_sequence_complete = sequence_complete;
     }
-    for (uint32_t bank = 0; bank < warp.entries.size(); ++bank) {
-      const auto& entry = warp.entries.at(bank);
-      if (entry.valid && entry.issued && entry.trace == trace) {
-        release_entry(wid, bank);
-        return;
-      }
-    }
-    scheduler_dirty_.at(wid) = true;
   }
 
-  void hold_ordered(uint32_t wid, instr_trace_t* trace) {
+  bool commit_nonwriteback_packet(uint32_t wid, instr_trace_t* trace) {
     auto& warp = warps_.at(wid);
-    warp.ordered_pending = true;
-    warp.ordered_trace = trace;
+    auto completion = warp.completions.find(trace->ghost_issue_id);
+    if (completion == warp.completions.end())
+      std::abort();
+    auto& state = completion->second;
+    ++state.committed_packets;
+    state.expected_packets = std::max(state.expected_packets, trace->num_pkts);
+    return state.committed_packets >= state.expected_packets;
+  }
+
+  void complete_instruction(uint32_t wid, uint64_t issue_id) {
+    auto& warp = warps_.at(wid);
+    auto completion = warp.completions.find(issue_id);
+    if (completion == warp.completions.end())
+      std::abort();
+    const auto state = completion->second;
+    assert(warp.inflight_instructions > 0);
+    --warp.inflight_instructions;
+    if (state.ordered_fallback) {
+      assert(warp.ordered_inflight > 0);
+      --warp.ordered_inflight;
+    }
+    warp.completions.erase(completion);
+
+    for (uint32_t bank = 0; bank < warp.entries.size(); ++bank) {
+      const auto& entry = warp.entries.at(bank);
+      if (entry.valid && entry.issued && entry.uuid == state.uuid) {
+        release_entry(wid, bank);
+        break;
+      }
+    }
+
+    if (warp.ordered_pending
+     && warp.ordered_sequence_complete
+     && warp.ordered_inflight == 0) {
+      warp.ordered_pending = false;
+      warp.ordered_sequence_complete = false;
+    }
     scheduler_dirty_.at(wid) = true;
   }
 
@@ -604,8 +671,11 @@ private:
       warp.free_locations.push_back(bank);
     warp.next_age = 0;
     warp.branch_pending = false;
+    warp.completions.clear();
+    warp.inflight_instructions = 0;
+    warp.ordered_inflight = 0;
     warp.ordered_pending = false;
-    warp.ordered_trace = nullptr;
+    warp.ordered_sequence_complete = false;
     warp.pinned_bank.reset();
     scheduler_dirty_.at(wid) = true;
   }
@@ -776,6 +846,21 @@ public:
     return issue_buffer_.has_unissued(wid);
   }
 
+  bool can_issue_ordered(uint32_t wid,
+                         const GhostInstructionClass& instruction_class,
+                         bool sequencer_continuation) const {
+    return issue_buffer_.can_issue_ordered(
+      wid, instruction_class, sequencer_continuation);
+  }
+
+  void issue_accepted(uint32_t wid,
+                      instr_trace_t* trace,
+                      bool ordered_fallback,
+                      bool sequence_complete) {
+    issue_buffer_.issue_accepted(wid, trace, ordered_fallback, sequence_complete);
+    scheduler_.mark_dirty(wid);
+  }
+
   void issue(const GhostIssueUpdate& update) {
     issue_buffer_.issue(update);
     scheduler_.mark_dirty(update.warp_id);
@@ -786,13 +871,12 @@ public:
     scheduler_.mark_dirty(update.warp_id);
   }
 
-  void complete(uint32_t wid, instr_trace_t* trace) {
-    issue_buffer_.complete(wid, trace);
-    scheduler_.mark_dirty(wid);
+  bool commit_nonwriteback_packet(uint32_t wid, instr_trace_t* trace) {
+    return issue_buffer_.commit_nonwriteback_packet(wid, trace);
   }
 
-  void hold_ordered(uint32_t wid, instr_trace_t* trace) {
-    issue_buffer_.hold_ordered(wid, trace);
+  void complete_instruction(uint32_t wid, uint64_t issue_id) {
+    issue_buffer_.complete_instruction(wid, issue_id);
     scheduler_.mark_dirty(wid);
   }
 

@@ -1,0 +1,42 @@
+personal notes, may not be accurate to current state of project, agent should not consider this as much of a guide
+
+should be considered by agent: target is a partially working implementation with actual results, doesnt matter if not fully completed at the end as long as I can see before/after cycle counts for certain things
+
+NEXT:
+- verify full regression suite works
+- ask why the +1 cycle thing, and a prompt for a new chat to fix it?
+- reduce context window: new chat:
+    - ask/get rid of the +1 cycle thing, test like tests below
+
+to do:
+- commands to run tests
+- summary of file changes
+- diagram for ghost implementation pipeline
+- test actual test cases, like sgemm
+- run some of the actual test sgemms etc, record before/after cycle count
+
+
+test examples (run in /build:)
+--------------------------------------------------------------
+for entry in "conv3:" "sgemm:-n64"; do
+  app="${entry%%:*}"
+  args="${entry#*:}"
+  arg_flag=()
+  [ -n "$args" ] && arg_flag=(--args="$args")
+
+  echo "=== $app $args (Baseline) ==="
+  CONFIGS="" ./ci/blackbox.sh --driver=simx --cores=1 --warps=2 --app="$app" "${arg_flag[@]}" --perf=1 | grep -E "PERF: (instrs|stalls)|PASSED"
+
+  echo "=== $app $args (GhOST IsB=16) ==="
+  CONFIGS="-DSIMX_GHOST_ENABLE -DSIMX_GHOST_ISB_SIZE=16 -DSIMX_GHOST_ITAB_SIZE=4" \
+    ./ci/blackbox.sh --driver=simx --cores=1 --warps=2 --app="$app" "${arg_flag[@]}" --perf=1 | grep -E "PERF: (instrs|stalls)|PASSED"
+done
+-----------------------------------------------------------------------
+for app in demo vecadd dotproduct; do
+  echo "=== $app (Baseline) ==="
+  CONFIGS="" ./ci/blackbox.sh --driver=simx --app="$app" --perf=1 | grep -E "PERF:|PASSED|FAILED"
+
+  echo "=== $app (GhOST) ==="
+  CONFIGS="-DSIMX_GHOST_ENABLE" ./ci/blackbox.sh --driver=simx --app="$app" --perf=1 | grep -E "PERF:|PASSED|FAILED"
+done
+-------------------------------------------------------------------------

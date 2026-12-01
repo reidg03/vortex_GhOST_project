@@ -50,6 +50,7 @@ public:
 
   // A macro-op's first micro-op is the current one.
   bool starting() const { return state_.active && state_.uop_index == 0; }
+  bool active() const { return state_.active; }
 
   // Drop any cached uop / macro-op state for this sequencer. Used by
   // Core::flush_warp_pipeline at async-trap entry: when the ibuffer is

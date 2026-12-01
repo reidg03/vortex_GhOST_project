@@ -6,7 +6,8 @@ boundaries, and how to build, test, and inspect issue order.
 
 ## Status at a glance
 
-**Current state: opt-in stateful SIMX scheduler, still under validation.**
+**Current state: opt-in stateful SIMX scheduler; focused correctness tests
+pass, with the full SIMX regression suite being checked.**
 Build with `SIMX_GHOST_ENABLE` to use the dependence checker (DC), per-warp
 issue buffer (IsB), and age-ordered GhOST Scheduler/ITab before existing issue
 arbitration. The path tracks register dependencies, scoreboard hazards,
@@ -106,8 +107,9 @@ trace to fetch. It does **not** choose the decoded instruction that issues.
 
 The actual issue logic is in `Core::Impl::issue()`. With GhOST enabled, the
 DC admits at most one decoded I-buffer head per issue tick, round-robin across
-warps. The I-buffer retains ownership until admission succeeds; after that,
-the IsB owns the trace. The scheduler presents its oldest ready IsB entries;
+warps. The I-buffer retains the trace until admission succeeds; the IsB stores
+a borrowed trace reference and copied scheduling metadata. The scheduler
+presents its oldest ready IsB entries;
 the core checks them oldest-first and offers the first structurally eligible
 one from that warp to arbitration. When GhOST is disabled, the legacy
 I-buffer-head path is used.
@@ -155,7 +157,7 @@ not include this path.
 | Stage | Inputs | Outputs and behavior |
 |---|---|---|
 | `GhostDependenceChecker` (DC) | One decoded I-buffer entry, same-warp IsB snapshot, and current scoreboard source-use bits. | Returns the entry annotated with IsB-bank dependency bits and in-flight source bits. Detects RAW/WAR/WAW; orders branches after older entries; allows load/load pairs but blocks other memory pairs. Invalid/full inputs are not accepted. |
-| `GhostIssueBuffer` (IsB) | A checked entry; accepted-issue, writeback, completion, branch-resolution, and flush updates. | Owns accepted traces, assigns per-warp bank/age, reports full/free locations and snapshots. Register dependencies are converted to scoreboard hazards at issue. Issued memory entries remain resident until completion so younger memory operations cannot pass an outstanding conflicting access. Flush frees unissued traces but preserves already-issued memory traces. |
+| `GhostIssueBuffer` (IsB) | A checked entry; accepted-issue, writeback, completion, branch-resolution, and flush updates. | Stores accepted entries, assigns per-warp bank/age, reports full/free locations and snapshots. Register dependencies are converted to scoreboard hazards at issue. Issued memory entries remain resident until completion so younger memory operations cannot pass an outstanding conflicting access. Once issued, a retained memory entry drops its borrowed trace pointer and uses copied metadata until completion. Flush frees unissued traces but preserves already-issued memory entries. |
 | `GhostScheduler` / ITab | IsB snapshot, per-entry scoreboard readiness, and optional pinned sequencer bank. | Places up to `SIMX_GHOST_ITAB_SIZE` oldest-ready entries in the ITab. `Core::Impl::issue()` checks candidates oldest-first against the existing scoreboard, lock, and FU-queue checks, then offers the first eligible entry per warp to the existing arbiter. |
 
 `Core::Impl::issue()` calls `ghost_admit_one()` after that tick's issue
@@ -332,16 +334,24 @@ If the parser reports no issue events, confirm the log was generated with
 `--debug=3` and that the application actually ran. The parser exits with an
 error rather than silently emitting an empty CSV.
 
-### 6. Run from the regression Makefile
+### 6. Run focused GhOST tests
 
 From `build/`:
 
 ```bash
-CONFIGS="-DSIMX_GHOST_ENABLE" make -C tests/regression run-simx-ghost
+for app in ghost demo fence ldst_order wsync async_barrier; do
+  CONFIGS="-DSIMX_GHOST_ENABLE" ./ci/blackbox.sh --driver=simx --app="$app"
+done
 ```
 
-The test is excluded from `run-rtlsim`, `run-opae`, and `run-xrt` by design.
-Use `blackbox.sh` with `--debug=3` when a trace is needed.
+To run the entire regression suite with GhOST enabled:
+
+```bash
+CONFIGS="-DSIMX_GHOST_ENABLE" make -C tests/regression run-simx
+```
+
+The `ghost` test is excluded from `run-rtlsim`, `run-opae`, and `run-xrt` by
+design. Use `blackbox.sh` with `--debug=3` when a trace is needed.
 
 ### 7. Check disabled behavior
 
@@ -366,6 +376,9 @@ This is a stateful prototype, not a claim of full paper-equivalent hardware.
   while a younger ITab candidate issues.
 - `SIMX_GHOST_ENABLE` is opt-in and SIMX-only. RTL, runtime APIs, and other
   drivers are unchanged.
+- Issued memory entries remain in the IsB for ordering, but their trace pointer
+  is cleared at accepted issue. Subsequent scheduling uses copied dependency
+  metadata, avoiding a stale reference after the trace proceeds through commit.
 - Macro-ops, atomics, most CSRs, FCSR-affecting FPU operations, fences, warp
   control, and unknown instruction classes use a conservative I-buffer path.
   Read-only `MCYCLE` is the sole CSR exception, allowing the existing WSYNC
@@ -409,8 +422,10 @@ In the configured XLEN=32 build:
   overwrite, and the result read before the final same-register overwrite.
 - The `ghost` regression also passed with `SIMX_GHOST_ISB_SIZE=4` and
   `SIMX_GHOST_ITAB_SIZE=1`.
-- Feature-on `basic`, `demo`, `fence`, `ldst_order`, `async_barrier`, and
-  `wsync` regressions passed.
+- Feature-on `ghost`, `demo`, `fence`, `ldst_order`, `wsync`, and
+  `async_barrier` passed with the focused test loop documented above. After
+  clearing trace references from issued IsB memory entries, `demo` passed five
+  consecutive additional runs.
 - The `wsync` test initially failed when in-flight memory tracking delayed its
   counter read; allowing only non-writing `MCYCLE` reads to pass older memory
   restored the existing drain measurement and the test passed.
@@ -418,11 +433,18 @@ In the configured XLEN=32 build:
   returned a cached simple-instruction trace for a different OoO candidate.
   Simple instructions now pass through without caching; macro-op micro-ops
   remain cached and pinned. `demo` passes both with GhOST enabled and disabled.
+- An intermittent `demo` failure exposed a retained IsB trace pointer being
+  consulted after issue. Issued memory entries now retain only copied
+  dependency metadata; scoreboard readiness checks skip those entries, which
+  are not scheduler candidates. The focused feature-on cases and repeated
+  `demo` runs passed after this change.
 - An initial feature-off build exposed `-Werror` unused-variable failures in
   feature-guarded issue state; the declarations now compile correctly with the
   define either present or absent.
 - The selected tests above run on SIMX only; they do not establish full
   paper-fidelity, all trap/macro-op safety, or other-driver behavior.
+- The full GhOST-enabled regression suite and OpenCL suite are broader
+  validation targets; do not treat the focused test results as their result.
 
 Run `git diff --check` after edits. Keep the generated debug log and CSV in the
 build directory when reproducing the observed issue order.

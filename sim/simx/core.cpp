@@ -601,7 +601,7 @@ public:
         std::array<bool, kGhostIsbBanks> scoreboard_ready{};
         for (uint32_t bank = 0; bank < isb.entries.size(); ++bank) {
           const auto& entry = isb.entries.at(bank);
-          if (!entry.valid)
+          if (!entry.valid || entry.issued)
             continue;
           std::array<bool, NUM_SRC_REGS> source_dependencies{};
           auto uses = scoreboard_->get_uses(entry.trace);
@@ -645,12 +645,12 @@ public:
           from_ibuffer = false;
           break;
         }
-        if (!has_itab_candidates && !ibuffer->empty()
-         && !ghost_pipeline_.has_unissued(wid)) {
+        if (!has_itab_candidates && !ibuffer->empty()) {
           auto head = ibuffer->peek();
           auto instruction_class = ghost_classify(*head);
-          if (instruction_class.is_ordered
-           && (instruction_class.is_barrier || ghost_pipeline_.empty(wid))) {
+          bool sequencer_continuation = sequencers_.at(wid)->active();
+          if (ghost_pipeline_.can_issue_ordered(
+                wid, instruction_class, sequencer_continuation)) {
             trace = head;
           }
         }
@@ -788,11 +788,9 @@ public:
           // Advance sequencer; pop ibuffer only when all micro-ops issued
           bool sequence_complete = seq->advance();
         #ifdef SIMX_GHOST_ENABLE
-          if (from_ibuffer && ghost_classify(*trace).is_ordered) {
-            if (!trace->instr_ptr->is_macro_op() || !sequence_complete) {
-              ghost_pipeline_.hold_ordered(wid, trace);
-            }
-          }
+          bool ordered_fallback = from_ibuffer && ghost_classify(*trace).is_ordered;
+          ghost_pipeline_.issue_accepted(
+            wid, uop_trace, ordered_fallback, sequence_complete);
           if (!from_ibuffer) {
             GhostIssueUpdate issue_update;
             issue_update.valid = true;
@@ -801,10 +799,6 @@ public:
             issue_update.instruction_complete = sequence_complete;
             issue_update.trace = uop_trace;
             ghost_pipeline_.issue(issue_update);
-          }
-          if (from_ibuffer && trace->instr_ptr->is_macro_op()
-           && sequence_complete && ghost_classify(*trace).is_ordered) {
-            ghost_pipeline_.complete(wid, trace);
           }
         #endif
           if (sequence_complete) {
@@ -1018,11 +1012,15 @@ public:
       // packet may reach commit before its peers; releasing on eop would
       // expose stale lanes to the next dependent instruction's
       // fetch_operands. Perf accounting still gates on eop.
+    #ifdef SIMX_GHOST_ENABLE
+      bool ghost_instruction_complete = false;
+    #endif
       if (trace->wb) {
         operands_.at(iw)->writeback(trace);
         if (scoreboard_->commit_packet(trace)) {
           scoreboard_->release(trace);
         #ifdef SIMX_GHOST_ENABLE
+          ghost_instruction_complete = true;
           GhostWritebackUpdate writeback_update;
           writeback_update.valid = true;
           writeback_update.warp_id = trace->wid;
@@ -1044,12 +1042,22 @@ public:
       #endif
       }
 
+    #ifdef SIMX_GHOST_ENABLE
+      if (!trace->wb) {
+        if (trace->pid >= 0) {
+          ghost_instruction_complete =
+            ghost_pipeline_.commit_nonwriteback_packet(trace->wid, trace);
+        } else {
+          ghost_instruction_complete = trace->eop;
+        }
+      }
+      if (ghost_instruction_complete) {
+        ghost_pipeline_.complete_instruction(trace->wid, trace->ghost_issue_id);
+      }
+    #endif
       if (trace->eop) {
 
         // instruction mix profiling
-      #ifdef SIMX_GHOST_ENABLE
-        ghost_pipeline_.complete(trace->wid, trace);
-      #endif
         switch (trace->fu_type) {
         case FUType::ALU: ++perf_stats_.alu_instrs; break;
         case FUType::FPU: ++perf_stats_.fpu_instrs; break;
