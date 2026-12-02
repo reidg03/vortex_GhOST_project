@@ -35,20 +35,65 @@ for app in demo vecadd dotproduct; do
   echo "=== $app (GhOST) ==="
   CONFIGS="-DSIMX_GHOST_ENABLE" ./ci/blackbox.sh --driver=simx --app="$app" --perf=1 | grep -E "PERF:|PASSED|FAILED"
 done
--------------------------------------------------------------------------
-cd /home/reid/cse254a/vortex-project/build
-../configure --xlen=32 --tooldir=/home/reid/tools \
-  --osversion=ubuntu/focal --prefix="$PWD/install"
 
-set -euo pipefail
+-------------------------------------------------------------------------
+#run simple-ooo for baseline, ghost, and ghost forced in order (can set mode)
+#prints instrs, cyckesm and IPC
+
+cd /home/reid/cse254a/vortex-project/build
+#../configure --xlen=32 --tooldir=/home/reid/tools \
+#  --osversion=ubuntu/focal --prefix="$PWD/install"
+                                      
+set -euo pipefail                                 
 while IFS='|' read -r label cfg; do
   echo "=== $label ==="
   CONFIGS="$cfg" ./ci/blackbox.sh \
-    --driver=simx --cores=1 --warps=2 --app=ghost --perf=1 2>&1 |
+    --driver=simx --cores=1 --warps=2 --app=ghost --args="--mode=simple-ooo" --perf=1 2>&1 |
     grep -E 'PERF: instrs=.*cycles=|PASSED|FAILED'
-done <<'EOF'
-Baseline|
+done <<'EOF'                                      
+Baseline|                                      
 GhOST IsB=16|-DSIMX_GHOST_ENABLE -DSIMX_GHOST_ISB_SIZE=16 -DSIMX_GHOST_ITAB_SIZE=4
-GhOST Forced In-Order|-DSIMX_GHOST_ENABLE -DSIMX_GHOST_FORCE_INORDER -DSIMX_GHOST_ISB_SIZE=16 -DSIMX_GHOST_ITAB_SIZE=4
+GhOST Forced In-Order|-DSIMX_GHOST_ENABLE -DSIMX_GHOST_FORCE_INORDER -DSIMX_GHOST_ISB_SIZE=16 -DSIMX_GHOST_ITAB_SIZE=4                                                                                  
 EOF
 --------------------------------------------------------------------------
+#to print log of ghost running ghost regression test
+cd /home/reid/cse254a/vortex-project/build
+
+CONFIGS="-DSIMX_GHOST_ENABLE -DSIMX_GHOST_ISB_SIZE=16 -DSIMX_GHOST_ITAB_SIZE=4" \
+  ./ci/blackbox.sh --driver=simx --cores=1 --warps=2 --app=ghost --debug=3 && \
+  cat run.log
+--------------------------------------------------------------------------
+#alternate, only show pipeline issues
+cd /home/reid/cse254a/vortex-project/build
+
+CONFIGS="-DSIMX_GHOST_ENABLE -DSIMX_GHOST_ISB_SIZE=16 -DSIMX_GHOST_ITAB_SIZE=4" \
+  ./ci/blackbox.sh --driver=simx --cores=1 --warps=2 --app=ghost --debug=3 && \
+  grep -E "DEBUG Instr:|pipeline issue:" /home/reid/cse254a/vortex-project/build/run.log
+
+--------------------------------------------------------------------------
+#run simple kernel w diff modes (dependence, simple-ooo, alu_reorder) (must change args arg)
+#then can run the grep below
+cd /home/reid/cse254a/vortex-project/build
+CONFIGS="-DSIMX_GHOST_ENABLE -DSIMX_GHOST_ISB_SIZE=16 -DSIMX_GHOST_ITAB_SIZE=4" \
+  ./ci/blackbox.sh --driver=simx --cores=1 --warps=2 --app=ghost --args="--mode=simple-ooo" --debug=3
+------------------------------------------------------------------
+#print trace and tag OoO instrs (tag is a bit misleading tho)
+#WILL PRINT SETUP AND EXIT INSTRS TOO
+grep -E "DEBUG Instr:|pipeline issue:" /home/reid/cse254a/vortex-project/build/run.log | awk '
+/^DEBUG Instr:/ {
+  if (match($0, /^DEBUG Instr: (.*) \(#([0-9]+)\)/, m)) {
+    instr[m[2]] = m[1];
+  }
+}
+/pipeline issue:/ {
+  match($0, /TRACE[[:space:]]+([0-9]+):.*wid=([0-9]+).*PC=(0x[0-9a-fA-F]+).*\(#([0-9]+)\)/, p);
+  cyc = p[1];
+  wid = p[2];
+  pc  = p[3];
+  u   = p[4] + 0;
+  ooo = (wid in max_u && u < max_u[wid]) ? " [OoO]" : "";
+  if (!(wid in max_u) || u > max_u[wid]) max_u[wid] = u;
+  printf "%s cyc=%-4s wid=%s #%-3d %-8s %-32s\n", ooo, cyc, wid, u, pc, instr[u];
+}'
+grep -E "PERF|PASSED|FAILED" /home/reid/cse254a/vortex-project/build/run.log
+-----------------------------------------------------------------

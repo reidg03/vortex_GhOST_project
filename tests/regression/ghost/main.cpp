@@ -17,8 +17,70 @@
     } \
 } while (0)
 
+namespace {
+
+struct ModeSpec {
+  uint32_t mode;
+  bool needs_src;
+  bool measure_start;
+  uint32_t expected;
+};
+
+ModeSpec get_mode_spec(uint32_t mode) {
+  switch (mode) {
+    case GHOST_MODE_ALU_REORDER:
+      return ModeSpec{
+        GHOST_MODE_ALU_REORDER,
+        /*needs_src=*/false,
+        /*measure_start=*/true,
+        /*expected=*/(((GHOST_REORDER_GROUPS + 1) << 16) | GHOST_REORDER_GROUPS)
+      };
+    case GHOST_MODE_SIMPLE_OOO:
+      return ModeSpec{
+        GHOST_MODE_SIMPLE_OOO,
+        /*needs_src=*/true,
+        /*measure_start=*/true,
+        /*expected=*/146
+      };
+    case GHOST_MODE_DEPENDENCE:
+    default:
+      return ModeSpec{
+        GHOST_MODE_DEPENDENCE,
+        /*needs_src=*/true,
+        /*measure_start=*/false,
+        /*expected=*/62
+      };
+  }
+}
+
+bool parse_cli_mode(int argc, char** argv, uint32_t* out_mode) {
+  *out_mode = GHOST_MODE_DEPENDENCE;
+  for (int i = 1; i < argc; ++i) {
+    const char* arg = argv[i];
+    if (std::strcmp(arg, "--alu-reorder") == 0) {
+      *out_mode = GHOST_MODE_ALU_REORDER;
+    } else if (std::strncmp(arg, "--mode=", 7) == 0) {
+      if (!ghost_parse_mode(arg + 7, out_mode)) {
+        std::fprintf(stderr, "Unknown --mode value: '%s' (expected: dependence, alu-reorder, simple-ooo)\n", arg + 7);
+        return false;
+      }
+    } else {
+      std::fprintf(stderr, "Unknown argument: '%s'\n", arg);
+      return false;
+    }
+  }
+  return true;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
-  const bool alu_reorder = argc > 1 && std::strcmp(argv[1], "--alu-reorder") == 0;
+  uint32_t selected_mode = GHOST_MODE_DEPENDENCE;
+  if (!parse_cli_mode(argc, argv, &selected_mode)) {
+    return 1;
+  }
+  const ModeSpec spec = get_mode_spec(selected_mode);
+
   vx_device_h device = nullptr;
   vx_queue_h queue = nullptr;
   vx_buffer_h src_buffer = nullptr;
@@ -42,13 +104,14 @@ int main(int argc, char** argv) {
   CHECK(vx_buffer_create(device, buffer_size, VX_MEM_WRITE, &dst_buffer));
   kernel_arg_t kernel_arg{};
   CHECK(vx_buffer_address(dst_buffer, &kernel_arg.dst_addr));
-  kernel_arg.mode = alu_reorder ? GHOST_MODE_ALU_REORDER : GHOST_MODE_DEPENDENCE;
+  kernel_arg.mode = spec.mode;
 
-  if (!alu_reorder) {
-    inputs.assign(num_threads, 50);
-    CHECK(vx_buffer_create(device, buffer_size, VX_MEM_READ, &src_buffer));
+  if (spec.needs_src) {
+    const uint64_t src_buffer_size = (num_threads + 1) * sizeof(uint32_t);
+    inputs.assign(static_cast<size_t>(num_threads + 1), 50u);
+    CHECK(vx_buffer_create(device, src_buffer_size, VX_MEM_READ, &src_buffer));
     CHECK(vx_buffer_address(src_buffer, &kernel_arg.src_addr));
-    CHECK(vx_enqueue_write(queue, src_buffer, 0, inputs.data(), buffer_size,
+    CHECK(vx_enqueue_write(queue, src_buffer, 0, inputs.data(), src_buffer_size,
                            0, nullptr, nullptr));
   }
 
@@ -63,9 +126,10 @@ int main(int argc, char** argv) {
   launch_info.ndim = 1;
   launch_info.grid_dim[0] = 1;
   launch_info.block_dim[0] = static_cast<uint32_t>(num_threads);
+
   uint64_t cycles_before = 0;
   uint64_t instrs_before = 0;
-  if (alu_reorder) {
+  if (spec.measure_start) {
     CHECK(vx_device_mpm_query(device, 0, VX_CSR_MCYCLE, 0, &cycles_before));
     CHECK(vx_device_mpm_query(device, 0, VX_CSR_MINSTRET, 0, &instrs_before));
   }
@@ -74,27 +138,23 @@ int main(int argc, char** argv) {
   CHECK(vx_enqueue_read(queue, results.data(), dst_buffer, 0, buffer_size,
                         1, &launch_event, &read_event));
   CHECK(vx_event_wait_value(read_event, 1, VX_TIMEOUT_INFINITE));
-  
-    uint64_t cycles_after = 0;
-    uint64_t instrs_after = 0;
-    CHECK(vx_device_mpm_query(device, 0, VX_CSR_MCYCLE, 0, &cycles_after));
-    CHECK(vx_device_mpm_query(device, 0, VX_CSR_MINSTRET, 0, &instrs_after));
-    const uint64_t cycles = cycles_after - cycles_before;
-    const uint64_t instrs = instrs_after - instrs_before;
-    const double ipc = static_cast<double>(instrs) / cycles;
-    std::printf("PERF: instrs=%llu cycles=%llu IPC=%.3f\n",
-                static_cast<unsigned long long>(instrs),
-                static_cast<unsigned long long>(cycles), ipc);
-  
+
+  uint64_t cycles_after = 0;
+  uint64_t instrs_after = 0;
+  CHECK(vx_device_mpm_query(device, 0, VX_CSR_MCYCLE, 0, &cycles_after));
+  CHECK(vx_device_mpm_query(device, 0, VX_CSR_MINSTRET, 0, &instrs_after));
+  const uint64_t cycles = cycles_after - cycles_before;
+  const uint64_t instrs = instrs_after - instrs_before;
+  const double ipc = cycles ? (static_cast<double>(instrs) / static_cast<double>(cycles)) : 0.0;
+  std::printf("PERF: instrs=%llu cycles=%llu IPC=%.3f\n",
+              static_cast<unsigned long long>(instrs),
+              static_cast<unsigned long long>(cycles), ipc);
 
   int errors = 0;
-  const uint32_t expected = alu_reorder
-      ? (((GHOST_REORDER_GROUPS + 1) << 16) | GHOST_REORDER_GROUPS)
-      : 62;
   for (uint32_t tid = 0; tid < num_threads; ++tid) {
-    if (results[tid] != expected) {
+    if (results[tid] != spec.expected) {
       std::fprintf(stderr, "thread %u: expected %u, got %u\n",
-                   tid, expected, results[tid]);
+                   tid, spec.expected, results[tid]);
       ++errors;
     }
   }
