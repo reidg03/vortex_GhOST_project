@@ -40,7 +40,7 @@ ModeSpec get_mode_spec(uint32_t mode) {
         GHOST_MODE_SIMPLE_OOO,
         /*needs_src=*/true,
         /*measure_start=*/true,
-        /*expected=*/146
+        /*expected=*/103
       };
     case GHOST_MODE_DEPENDENCE:
     default:

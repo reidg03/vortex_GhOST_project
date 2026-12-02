@@ -71,37 +71,38 @@ uint32_t run_alu_reorder() {
   return result;
 }
 
-uint32_t run_simple_ooo(const uint32_t* src_ptr) {
-  uint32_t value = 0;
-  asm volatile(
-    "li   t6, 0\n\t"
-    GHOST_OOO_OCT
-    "mv   %0, t6\n\t"
-    : "=r"(value)
-    : "r"(src_ptr + threadIdx.x)
-    : "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a2", "a3", "a4", "a5", "memory"
-  );
-  return value;
-}
 // uint32_t run_simple_ooo(const uint32_t* src_ptr) {
 //   uint32_t value = 0;
 //   asm volatile(
-//     "lw   t0, 0(%1)\n\t"     // #0: load (stalls dependent t2)
-//     "addi t2, t0, 5\n\t"     // #1: depends on t0 (RAW)
-//     "addi t1, zero, 7\n\t"   // #2: independent
-//     "addi t3, zero, 11\n\t"  // #3: independent
-//     "addi t4, zero, 13\n\t"  // #4: independent
-//     "addi t5, zero, 17\n\t"  // #5: independent
-//     "add  t2, t2, t1\n\t"    // #6: uses t2 + t1
-//     "add  t3, t3, t4\n\t"    // #7: uses t3 + t4
-//     "add  t2, t2, t3\n\t"    // #8: combines chains
-//     "add  %0, t2, t5\n\t"    // #9: final result = (55 + 7) + (11 + 13) + 17 = 103
+//     "li   t6, 0\n\t"
+//     GHOST_OOO_OCT
+//     "mv   %0, t6\n\t"
 //     : "=r"(value)
 //     : "r"(src_ptr + threadIdx.x)
-//     : "t0", "t1", "t2", "t3", "t4", "t5", "memory"
+//     : "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a2", "a3", "a4", "a5", "memory"
 //   );
 //   return value;
 // }
+
+uint32_t run_simple_ooo(const uint32_t* src_ptr) {
+  uint32_t value = 0;
+  asm volatile(
+    "lw   t0, 0(%1)\n\t"     // #0: load (stalls dependent t2)
+    "addi t2, t0, 5\n\t"     // #1: depends on t0 (RAW)
+    "addi t1, zero, 7\n\t"   // #2: independent
+    "addi t3, zero, 11\n\t"  // #3: independent
+    "addi t4, zero, 13\n\t"  // #4: independent
+    "addi t5, zero, 17\n\t"  // #5: independent
+    "add  t2, t2, t1\n\t"    // #6: uses t2 + t1
+    "add  t3, t3, t4\n\t"    // #7: uses t3 + t4
+    "add  t2, t2, t3\n\t"    // #8: combines chains
+    "add  %0, t2, t5\n\t"    // #9: final result = (55 + 7) + (11 + 13) + 17 = 103
+    : "=r"(value)
+    : "r"(src_ptr + threadIdx.x)
+    : "t0", "t1", "t2", "t3", "t4", "t5", "memory"
+  );
+  return value;
+}
 
 uint32_t run_dependence(const uint32_t* src_ptr) {
   uint32_t value = 0;
