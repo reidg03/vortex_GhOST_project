@@ -14,6 +14,44 @@
 #define GHOST_REORDER_REPEAT_64(x) GHOST_REORDER_REPEAT_32(x) GHOST_REORDER_REPEAT_32(x)
 #define GHOST_REORDER_REPEAT_128(x) GHOST_REORDER_REPEAT_64(x) GHOST_REORDER_REPEAT_64(x)
 
+#define GHOST_OOO_BLOCK_A \
+  "lw   t0, 0(%1)\n\t"     \
+  "addi t2, t0, 5\n\t"     \
+  "addi t1, zero, 7\n\t"   \
+  "addi t3, zero, 11\n\t"  \
+  "addi t4, zero, 13\n\t"  \
+  "addi t5, zero, 17\n\t"  \
+  "add  t1, t1, t3\n\t"    \
+  "add  t4, t4, t5\n\t"    \
+  "add  t1, t1, t4\n\t"    \
+  "add  t2, t2, t1\n\t"    \
+  "add  t6, t6, t2\n\t"
+
+#define GHOST_OOO_BLOCK_B \
+  "lw   t0, 0(%1)\n\t"     \
+  "addi a2, t0, 5\n\t"     \
+  "addi a3, zero, 7\n\t"   \
+  "addi a4, zero, 11\n\t"  \
+  "addi a5, zero, 13\n\t"  \
+  "addi t5, zero, 17\n\t"  \
+  "add  a3, a3, a4\n\t"    \
+  "add  a5, a5, t5\n\t"    \
+  "add  a3, a3, a5\n\t"    \
+  "add  a2, a2, a3\n\t"    \
+  "add  t6, t6, a2\n\t"
+
+#define GHOST_OOO_PAIR \
+  GHOST_OOO_BLOCK_A \
+  GHOST_OOO_BLOCK_B
+
+#define GHOST_OOO_QUAD \
+  GHOST_OOO_PAIR \
+  GHOST_OOO_PAIR
+
+#define GHOST_OOO_OCT \
+  GHOST_OOO_QUAD \
+  GHOST_OOO_QUAD
+
 namespace {
 
 uint32_t run_alu_reorder() {
@@ -36,33 +74,31 @@ uint32_t run_alu_reorder() {
 uint32_t run_simple_ooo(const uint32_t* src_ptr) {
   uint32_t value = 0;
   asm volatile(
-    "lw   t0, 0(%1)\n\t"     // #0: load (stalls dependent t2)
-    "addi t2, t0, 5\n\t"     // #1: depends on t0 (RAW)
-    "addi t1, zero, 7\n\t"   // #2: independent
-    "addi t3, zero, 11\n\t"  // #3: independent
-    "addi t4, zero, 13\n\t"  // #4: independent
-    "addi t5, zero, 17\n\t"  // #5: independent
-    "add  t2, t2, t1\n\t"    // #6: uses t2 + t1
-    "add  t3, t3, t4\n\t"    // #7: uses t3 + t4
-    "add  t2, t2, t3\n\t"    // #8: combines chains
-    "add  %0, t2, t5\n\t"    // #9: final result = (55 + 7) + (11 + 13) + 17 = 103
+    "li   t6, 0\n\t"
+    GHOST_OOO_OCT
+    "mv   %0, t6\n\t"
     : "=r"(value)
     : "r"(src_ptr + threadIdx.x)
-    : "t0", "t1", "t2", "t3", "t4", "t5", "memory"
+    : "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a2", "a3", "a4", "a5", "memory"
   );
   return value;
 }
 // uint32_t run_simple_ooo(const uint32_t* src_ptr) {
 //   uint32_t value = 0;
 //   asm volatile(
-//     "lw   t0, 0(%1)\n\t"     // #0: load (stalls dependent use)
-//     "addi t2, t0, 5\n\t"     // #1: RAW hazard on t0
-//     "addi t1, zero, 7\n\t"   // #2: independent (can issue ahead of #1)
-//     "addi t3, zero, 11\n\t"  // #3: independent (can also issue ahead of #1)
-//     "add  %0, t2, t1\n\t"    // #4: merges dependent t2 (55) + independent t1 (7) = 62
+//     "lw   t0, 0(%1)\n\t"     // #0: load (stalls dependent t2)
+//     "addi t2, t0, 5\n\t"     // #1: depends on t0 (RAW)
+//     "addi t1, zero, 7\n\t"   // #2: independent
+//     "addi t3, zero, 11\n\t"  // #3: independent
+//     "addi t4, zero, 13\n\t"  // #4: independent
+//     "addi t5, zero, 17\n\t"  // #5: independent
+//     "add  t2, t2, t1\n\t"    // #6: uses t2 + t1
+//     "add  t3, t3, t4\n\t"    // #7: uses t3 + t4
+//     "add  t2, t2, t3\n\t"    // #8: combines chains
+//     "add  %0, t2, t5\n\t"    // #9: final result = (55 + 7) + (11 + 13) + 17 = 103
 //     : "=r"(value)
 //     : "r"(src_ptr + threadIdx.x)
-//     : "t0", "t1", "t2", "t3", "memory"
+//     : "t0", "t1", "t2", "t3", "t4", "t5", "memory"
 //   );
 //   return value;
 // }

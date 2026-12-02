@@ -97,3 +97,44 @@ grep -E "DEBUG Instr:|pipeline issue:" /home/reid/cse254a/vortex-project/build/r
 }'
 grep -E "PERF|PASSED|FAILED" /home/reid/cse254a/vortex-project/build/run.log
 -----------------------------------------------------------------
+
+
+
+
+
+EXAMPLE OoO EXECUTION:
+code:
+  "lw   t0, 0(%1)\n\t"     // #0: load (stalls dependent t2)
+  "addi t2, t0, 5\n\t"     // #1: depends on t0 (RAW)
+  "addi t1, zero, 7\n\t"   // #2: independent
+  "addi t3, zero, 11\n\t"  // #3: independent
+  "addi t4, zero, 13\n\t"  // #4: independent
+  "addi t5, zero, 17\n\t"  // #5: independent
+  "add  t2, t2, t1\n\t"    // #6: uses t2 + t1
+  "add  t3, t3, t4\n\t"    // #7: uses t3 + t4
+  "add  t2, t2, t3\n\t"    // #8: combines chains
+  "add  %0, t2, t5\n\t"    // #9: final result = (55 + 7) + (11 + 13) + 17 = 103
+baseline execution:
+    cyc=330  wid=0 #18  0x80000674 LW x5, x10, 0x0 [fu_lock,fu_unlock]
+    cyc=388  wid=0 #19  0x80000678 ADDI x7, x5, 0x5 [fu_lock,fu_unlock]
+    cyc=389  wid=0 #20  0x8000067c ADDI x6, x0, 0x7 [fu_lock,fu_unlock]
+    cyc=390  wid=0 #21  0x80000680 ADDI x28, x0, 0xb [fu_lock,fu_unlock]
+    cyc=395  wid=0 #22  0x80000684 ADDI x29, x0, 0xd [fu_lock,fu_unlock]
+    cyc=403  wid=0 #23  0x80000688 ADDI x30, x0, 0x11 [fu_lock,fu_unlock]
+    cyc=412  wid=0 #24  0x8000068c ADD x7, x7, x6 [fu_lock,fu_unlock]
+    cyc=421  wid=0 #25  0x80000690 ADD x28, x28, x29 [fu_lock,fu_unlock]
+    cyc=430  wid=0 #26  0x80000694 ADD x7, x7, x28 [fu_lock,fu_unlock]
+    cyc=439  wid=0 #27  0x80000698 ADD x10, x7, x30 [fu_lock,fu_unlock]
+    PERF: instrs=37 cycles=584 IPC=0.063
+GhOST:
+    cyc=337  wid=0 #18  0x80000674 LW x5, x10, 0x0 [fu_lock,fu_unlock]
+    cyc=354  wid=0 #20  0x8000067c ADDI x6, x0, 0x7 [fu_lock,fu_unlock]
+    cyc=393  wid=0 #21  0x80000680 ADDI x28, x0, 0xb [fu_lock,fu_unlock]
+    [OoO] cyc=395  wid=0 #19  0x80000678 ADDI x7, x5, 0x5 [fu_lock,fu_unlock]
+    cyc=402  wid=0 #22  0x80000684 ADDI x29, x0, 0xd [fu_lock,fu_unlock]
+    cyc=411  wid=0 #23  0x80000688 ADDI x30, x0, 0x11 [fu_lock,fu_unlock]
+    cyc=420  wid=0 #24  0x8000068c ADD x7, x7, x6 [fu_lock,fu_unlock]
+    cyc=429  wid=0 #25  0x80000690 ADD x28, x28, x29 [fu_lock,fu_unlock]
+    cyc=438  wid=0 #26  0x80000694 ADD x7, x7, x28 [fu_lock,fu_unlock]
+    cyc=447  wid=0 #27  0x80000698 ADD x10, x7, x30 [fu_lock,fu_unlock]
+    PERF: instrs=37 cycles=593 IPC=0.062
