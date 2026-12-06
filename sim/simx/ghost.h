@@ -737,13 +737,21 @@ public:
 
     ///////////////////
     #ifdef SIMX_GHOST_ENABLE
-    static uint64_t ghost_dbg_calls = 0;
-    if (++ghost_dbg_calls <= 200 && !ready_banks.empty()) {
+    static std::vector<uint32_t> max_occupancy(VX_CFG_NUM_WARPS, 0);
+    static std::vector<size_t> max_ready(VX_CFG_NUM_WARPS, 0);
+    uint32_t occupancy = std::count_if(input.isb.entries.begin(), input.isb.entries.end(),
+      [](const auto& entry) { return entry.valid; });
+    auto wid = input.warp_id;
+    if (occupancy > max_occupancy.at(wid) || ready_banks.size() > max_ready.at(wid)) {
+      max_occupancy.at(wid) = std::max(max_occupancy.at(wid), occupancy);
+      max_ready.at(wid) = std::max(max_ready.at(wid), ready_banks.size());
       std::fprintf(stderr,
-                   "[GHOST_DBG] wid=%u isb=%u itab=%u ready=%zu chosen=%u\n",
-                   input.warp_id,
+                   "[GHOST_DBG] wid=%u isb=%u itab=%u occupied=%u full=%u ready=%zu chosen=%u\n",
+                   wid,
                    kGhostIsbBanks,
                    kGhostItabEntries,
+                   occupancy,
+                   input.isb.full,
                    ready_banks.size(),
                    std::min<uint32_t>(static_cast<uint32_t>(ready_banks.size()), kGhostItabEntries));
     }
