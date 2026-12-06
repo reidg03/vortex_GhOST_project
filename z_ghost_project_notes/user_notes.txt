@@ -5,13 +5,11 @@ should be considered by agent: target is a partially working implementation with
 NEXT:
 - measure the actual length of the critical path (#cycles) from run.log and compare
 - hint below for todo
+- print percent issued OoO
 
 to do:
-- commands to run tests
 - summary of file changes
 - diagram for ghost implementation pipeline
-- run some of the actual test sgemms etc, record before/after cycle count
-
 
 test examples (run in /build:)
 --------------------------------------------------------------
