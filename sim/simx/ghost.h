@@ -24,6 +24,7 @@
 #include <optional>
 #include <unordered_map>
 #include <vector>
+#include <cstdio>
 
 #ifndef SIMX_GHOST_ISB_SIZE
 #define SIMX_GHOST_ISB_SIZE 8
@@ -733,6 +734,22 @@ public:
       table.candidates.at(i) = {true, bank, input.isb.entries.at(bank)};
       table.empty = false;
     }
+
+    ///////////////////
+    #ifdef SIMX_GHOST_ENABLE
+    static uint64_t ghost_dbg_calls = 0;
+    if (++ghost_dbg_calls <= 200 && !ready_banks.empty()) {
+      std::fprintf(stderr,
+                   "[GHOST_DBG] wid=%u isb=%u itab=%u ready=%zu chosen=%u\n",
+                   input.warp_id,
+                   kGhostIsbBanks,
+                   kGhostItabEntries,
+                   ready_banks.size(),
+                   std::min<uint32_t>(static_cast<uint32_t>(ready_banks.size()), kGhostItabEntries));
+    }
+#endif
+////////////////////
+
     state.dirty = false;
     state.last_ready = input.scoreboard_ready;
     state.ready_initialized = true;
