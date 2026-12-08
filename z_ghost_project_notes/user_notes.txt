@@ -3,9 +3,10 @@ personal notes, may not be accurate to current state of project, agent should no
 should be considered by agent: target is a partially working implementation with actual results, doesnt matter if not fully completed at the end as long as I can see before/after cycle counts for certain things
 
 NEXT:
+- second doc: results of tests
 - measure the actual length of the critical path (#cycles) from run.log and compare
-- hint below for todo
 - print percent issued OoO
+- get actual stall cycle reasons, like from second test example
 
 to do:
 - summary of file changes
@@ -13,6 +14,7 @@ to do:
 
 test examples (run in /build:)
 --------------------------------------------------------------
+cd /home/reid/cse254a/vortex-project/build
 for entry in "conv3:" "sgemm:-n64"; do
   app="${entry%%:*}"
   args="${entry#*:}"
