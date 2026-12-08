@@ -9,8 +9,8 @@ cd "$BUILD_DIR"
 
 # Customize your sweep lists here:
 MATRIX_SIZES=(64 128 256)
-ISB_SIZES=(8 16 32)
-ITAB_SIZES=(2 4 8)
+ISB_SIZES=(2 4 8)
+ITAB_SIZES=(2 4)
 
 CORES=1
 WARPS=2

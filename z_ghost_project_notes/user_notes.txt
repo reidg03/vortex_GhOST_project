@@ -144,20 +144,6 @@ GhOST:
 
 
 -----------------------------------------------------------------
-Hint:
-I ran the documented simple-ooo test with debug tracing and compared baseline with GhOST:
-
-Baseline: 117 instructions, 1,442 cycles — passed
-GhOST: 117 instructions, 1,451 cycles — passed
-The test’s setup is masking the reorder benefit. By the time the test’s load (#19) issues, GhOST is already 8 cycles behind baseline: cycles 345 vs. 337. The inline sequence does reorder—GhOST issues independent instruction #21 at 393, before the load-dependent #20 at 404. But by #23, both runs are the same number of cycles past their load issue. The total difference is therefore mostly accumulated before the measured sequence, not admission throughput.
-
-The likely source is the kernel’s setup/control flow: GhOST conservatively serializes most CSR instructions and restricts younger admission around branches (ghost_classify, can_issue_ordered). The host measures the whole kernel, including that setup, rather than just the assembly under test.
-
-I also corrected the test’s stale expected result from 146 to 824; both configurations now pass. Next, the benchmark needs to measure only the assembly region so we can tell whether GhOST actually shortens its critical path.
-
-
-
------------------------------------------------------------------
 IMPROVEMENT!!!
 
 cd /home/reid/cse254a/vortex-project/build
@@ -184,3 +170,32 @@ PASSED!
 === GhOST Forced In-Order ===
 PERF: instrs=19152904, cycles=89595281, IPC=0.214
 PASSED!
+
+
+
+
+----------------------------------------------------------
+to remove later: ghost sweep results
+[n=64 | Baseline] -> PASSED (instrs=336904, cycles=1579083, IPC=0.213)
+[n=64 | GhOST IsB=8, ITab=2] -> PASSED (instrs=336904, cycles=1590470, IPC=0.212)
+[n=64 | GhOST IsB=8, ITab=4] -> PASSED (instrs=336904, cycles=1590470, IPC=0.212)
+[n=64 | GhOST IsB=8, ITab=8] -> PASSED (instrs=336904, cycles=1590470, IPC=0.212)
+[n=64 | GhOST IsB=16, ITab=2] -> PASSED (instrs=336904, cycles=1590470, IPC=0.212)
+[n=64 | GhOST IsB=16, ITab=4] -> PASSED (instrs=336904, cycles=1590470, IPC=0.212)
+[n=64 | GhOST IsB=16, ITab=8] -> PASSED (instrs=336904, cycles=1590470, IPC=0.212)
+[n=64 | GhOST IsB=32, ITab=2] -> PASSED (instrs=336904, cycles=1590470, IPC=0.212)
+[n=64 | GhOST IsB=32, ITab=4] -> PASSED (instrs=336904, cycles=1590470, IPC=0.212)
+[n=64 | GhOST IsB=32, ITab=8] -> PASSED (instrs=336904, cycles=1590470, IPC=0.212)
+[n=128 | Baseline] -> PASSED (instrs=2494472, cycles=11646408, IPC=0.214)
+[n=128 | GhOST IsB=8, ITab=2] -> PASSED (instrs=2494472, cycles=11672792, IPC=0.214)
+[n=128 | GhOST IsB=8, ITab=4] -> PASSED (instrs=2494472, cycles=11672792, IPC=0.214)
+[n=128 | GhOST IsB=8, ITab=8] -> PASSED (instrs=2494472, cycles=11672792, IPC=0.214)
+[n=128 | GhOST IsB=16, ITab=2] -> PASSED (instrs=2494472, cycles=11672792, IPC=0.214)
+[n=128 | GhOST IsB=16, ITab=4] -> PASSED (instrs=2494472, cycles=11672792, IPC=0.214)
+[n=128 | GhOST IsB=16, ITab=8] -> PASSED (instrs=2494472, cycles=11672792, IPC=0.214)
+[n=128 | GhOST IsB=32, ITab=2] -> PASSED (instrs=2494472, cycles=11672792, IPC=0.214)
+[n=128 | GhOST IsB=32, ITab=4] -> PASSED (instrs=2494472, cycles=11672792, IPC=0.214)
+[n=128 | GhOST IsB=32, ITab=8] -> PASSED (instrs=2494472, cycles=11672792, IPC=0.214)
+[n=256 | Baseline] -> PASSED (instrs=19152904, cycles=89312866, IPC=0.214)
+[n=256 | GhOST IsB=8, ITab=2] -> PASSED (instrs=19152904, cycles=89238510, IPC=0.215)
+[n=256 | GhOST IsB=8, ITab=4] -> PASSED (instrs=19152904, cycles=89238510, IPC=0.215)
